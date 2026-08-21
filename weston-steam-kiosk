@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+
+# Unset any environment variables that may interfere with Weston
+unset LD_PRELOAD
+unset WAYLAND_DISPLAY
+
+# Get screen resolution
+X=$(xdpyinfo -display :0 | awk '/dimensions/{print $2}' | cut -d 'x' -f1)
+Y=$(xdpyinfo -display :0 | awk '/dimensions/{print $2}' | cut -d 'x' -f2)
+
+export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+
+# Clean up any stale weston sockets
+for sock in "$XDG_RUNTIME_DIR"/weston-*; do
+    [ -e "$sock" ] || [ -L "$sock" ] || continue
+    if ! fuser "$sock" >/dev/null 2>&1; then
+        rm -f "$sock"
+    fi
+done
+
+# Generate a unique socket name for weston
+while :; do
+    RANDOM_SUFFIX=$(LC_ALL=C tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c 6)
+    CANDIDATE_NAME="weston-${RANDOM_SUFFIX}"
+    CANDIDATE_PATH="$XDG_RUNTIME_DIR/$CANDIDATE_NAME"
+
+    if [ ! -e "$CANDIDATE_PATH" ] && ! fuser "$CANDIDATE_PATH" >/dev/null 2>&1; then
+        export SOCKET_NAME="$CANDIDATE_NAME"
+        break
+    fi
+done
+
+weston --width=$X --height=$Y --shell=kiosk-shell.so --socket="$SOCKET_NAME" &
+WESTON_PID=$!
+
+SOCKET_PATH="$XDG_RUNTIME_DIR/$SOCKET_NAME"
+for i in {1..50}; do
+    if [ -S "$SOCKET_PATH" ]; then
+        break
+    fi
+    sleep 0.1
+done
+
+if [ ! -S "$SOCKET_PATH" ]; then
+    echo  "Socket $SOCKET_PATH not found"
+    kill $WESTON_PID 2>/dev/null
+    exit 1
+fi
+
+export WAYLAND_DISPLAY="$SOCKET_NAME"
+
+exec "$@"
